@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Canvas 2D Game — Dodge & Collect</title>
+  <style>
+    :root { --bg:#0b1020; --fg:#e6edf3; --accent:#6ee7ff; --accent2:#ffb86b; --danger:#ff6b6b; --ok:#7cfc98; }
+    html, body { height: 100%; }
+    body { margin: 0; background: radial-gradient(1200px 800px at 70% 20%, #101735, var(--bg)); color: var(--fg); font: 500 16px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial; overflow: hidden; user-select: none; }
+    #wrap { position: relative; width: 100vw; height: 100vh; }
+    canvas { width: 100%; height: 100%; display: block; }
+    .hud { position: absolute; inset: 0; pointer-events: none; padding: 16px; display: grid; grid-template-rows: auto 1fr auto; }
+    .row { display: flex; gap: 12px; align-items: center; }
+    .badge { background: #ffffff12; padding: 6px 10px; border-radius: 999px; box-shadow: 0 0 0 1px #ffffff1f inset; }
+    .title { font-weight: 700; letter-spacing: .4px; }
+    .btnbar { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 12px; pointer-events: auto; }
+    button { pointer-events: auto; appearance: none; border: 1px solid #ffffff24; background: #101735; color: var(--fg); padding: 10px 14px; border-radius: 12px; font-weight: 600; cursor: pointer; }
+    button:hover { border-color: #ffffff55; }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="game"></canvas>
+    <div class="hud">
+      <div class="row">
+        <span class="badge title">Dodge & Collect</span>
+        <span class="badge">Score: <b id="score">0</b></span>
+        <span class="badge">Best: <b id="best">0</b></span>
+        <span class="badge">Lives: <b id="lives">3</b></span>
+        <span class="badge">LVL: <b id="lvl">1</b></span>
+      </div>
+      <div id="overlay" style="position:absolute;inset:0;display:none;place-items:center;pointer-events:none;">
+        <div style="pointer-events:auto;background:#0b1020cc;border:1px solid #ffffff22;border-radius:14px;padding:16px 18px;max-width:90vw;text-align:center;">
+          <h3 id="ovTitle" style="margin:0 0 6px;">Game Over</h3>
+          <div id="ovText" style="opacity:.9;">You're out of lives — final score: 0 pts.</div>
+          <div style="margin-top:12px"><button id="ovReset">↻ Play again</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="btnbar">
+      <button id="bStart">▶ Start</button>
+      <button id="bPause">⏸ Pause</button>
+      <button id="bReset">↻ Reset</button>
+    </div>
+  </div>
+
+  <script>
+    const DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    function resize(){ const {clientWidth:w, clientHeight:h} = canvas; canvas.width = Math.floor(w*DPR); canvas.height = Math.floor(h*DPR); ctx.setTransform(DPR,0,0,DPR,0,0);} window.addEventListener('resize', resize);
+
+    const HUD = { score:qs('#score'), best:qs('#best'), lives:qs('#lives'), lvl:qs('#lvl') };
+    const BTN = { start:qs('#bStart'), pause:qs('#bPause'), reset:qs('#bReset'), ovReset:qs('#ovReset') };
+    const STORE_KEY = 'canvas2d.best';
+    const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+    const rand=(a,b)=>a+Math.random()*(b-a);
+    function qs(s){return document.querySelector(s)}
+
+    const Input = { left:false, right:false, pointerX:null };
+
+    const Player = { x:200, y:0, r:14, vx:0, vy:0, speed:250, color:'#6ee7ff', onGround:false, invincible:0,
+      update(dt,bounds){ if(this.invincible>0) this.invincible-=dt; const ax=(Input.left?-1:0)+(Input.right?1:0); this.vx=ax*this.speed; if(Input.pointerX!=null){ const target=Input.pointerX; this.x+=(target-this.x)*0.25; this.vx=0; } this.x+=this.vx*dt; this.y+=this.vy*dt; if(this.x<this.r)this.x=this.r; if(this.x>bounds.w-this.r)this.x=bounds.w-this.r; if(this.y>=bounds.h-this.r){ this.y=bounds.h-this.r; this.vy=0; this.onGround=true; }},
+      draw(g){ g.fillStyle=this.invincible>0?'rgba(110,231,255,0.5)':this.color; g.beginPath(); g.arc(this.x,this.y,this.r,0,Math.PI*2); g.fill(); }
+    };
+
+    function makeObstacle(w,speed){ return { x:rand(20,w-20), y:-30, w:rand(24,42), h:rand(18,28), vy:rand(speed*.9,speed*1.2) }; }
+    function makeBonus(w,speed){ return { x:rand(20,w-20), y:-30, r:rand(7,11), vy:rand(speed*.7,speed*1.0) }; }
+
+    const Game = { w:800, h:600, obstacles:[], bonuses:[], obstacleRate:0.8, bonusRate:1.6, obstacleSpeed:220, tObs:0, tBon:0, score:0, lives:3, lvl:1, running:false, paused:false, started:false,
+      reset(){ this.obstacles=[]; this.bonuses=[]; this.tObs=0; this.tBon=0; this.score=0; this.lives=3; this.lvl=1; this.obstacleRate=0.8; this.bonusRate=1.6; this.obstacleSpeed=220; Player.x=this.w/2; Player.y=this.h-Player.r; Player.vx=0; Player.vy=0; Player.onGround=true; Player.invincible=0; this.running=true; this.paused=false; this.started=true; updateHUD(); updateButtons(); },
+      start(){ if(!this.started){ this.reset(); return; } if(!this.running){ this.running=true; this.paused=false; } if(this.paused){ this.paused=false; } updateButtons(); },
+      pauseToggle(){ if(!this.started)return; if(!this.running)return; this.paused=!this.paused; updateButtons(); },
+      gameOver(){ this.running=false; this.paused=false; updateButtons(); const final=Math.floor(this.score); const best=Math.max(Number(localStorage.getItem(STORE_KEY)||0),final); localStorage.setItem(STORE_KEY,best); qs('#ovTitle').textContent='Game Over'; qs('#ovText').textContent=`All 3 lives are gone — your total: ${final} pts.`; qs('#overlay').style.display='grid'; },
+      levelUp(newLvl){ this.lvl=newLvl; this.obstacleSpeed+=22; this.obstacleRate=Math.max(0.28,this.obstacleRate*0.94); this.bonusRate=Math.max(0.70,this.bonusRate*0.97); updateHUD(); },
+      tick(dt){ if(!this.running||this.paused)return; Player.update(dt,{w:this.w,h:this.h}); this.tObs+=dt; this.tBon+=dt; if(this.tObs>=this.obstacleRate){ this.tObs=0; this.obstacles.push(makeObstacle(this.w,this.obstacleSpeed)); } if(this.tBon>=this.bonusRate){ this.tBon=0; this.bonuses.push(makeBonus(this.w,this.obstacleSpeed*0.85)); } for(const o of this.obstacles) o.y+=o.vy*dt; for(const b of this.bonuses) b.y+=b.vy*dt; this.obstacles=this.obstacles.filter(o=>{ const hit=circleRect(Player.x,Player.y,Player.r,o.x,o.y,o.w,o.h); if(hit&&Player.invincible<=0){ this.damage(); Player.invincible=0.8; } return o.y<this.h+40; }); this.bonuses=this.bonuses.filter(b=>{ const dx=b.x-Player.x, dy=b.y-Player.y; const hit=dx*dx+dy*dy<=(b.r+Player.r)*(b.r+Player.r); if(hit)this.addScore(10); return b.y<this.h+40&&!hit; }); this.score+=dt*3; const wantLvl=Math.floor(this.score/100)+1; if(wantLvl>this.lvl)this.levelUp(wantLvl); updateHUD(); },
+      draw(g){ g.clearRect(0,0,this.w,this.h); g.fillStyle='#0e142d'; g.fillRect(0,this.h-10,this.w,10); for(const o of this.obstacles){ g.fillStyle='#ff6b6b'; g.fillRect(o.x-o.w/2,o.y-o.h/2,o.w,o.h);} for(const b of this.bonuses){ g.fillStyle='#7cfc98'; g.beginPath(); g.arc(b.x,b.y,b.r,0,Math.PI*2); g.fill(); } Player.draw(g); },
+      addScore(s){ this.score+=s; updateHUD(); },
+      damage(){ this.lives--; if(this.lives<=0)this.gameOver(); updateHUD(); }
+    };
+
+    function circleRect(cx,cy,cr,rx,ry,rw,rh){ const nx=clamp(cx,rx-rw/2,rx+rw/2); const ny=clamp(cy,ry-rh/2,ry+rh/2); const dx=cx-nx, dy=cy-ny; return dx*dx+dy*dy<=cr*cr; }
+    function updateHUD(){ HUD.score.textContent=Math.floor(Game.score); HUD.lives.textContent=Game.lives; HUD.lvl.textContent=Game.lvl; const best=Number(localStorage.getItem(STORE_KEY)||0); HUD.best.textContent=Math.max(best,Math.floor(Game.score)); }
+    function updateButtons(){ BTN.start.textContent=(!Game.started||!Game.running)?'▶ Start':'▶ Start'; BTN.pause.textContent=Game.paused?'▶ Resume':'⏸ Pause'; }
+
+    function onKey(e,down){ const k=e.key.toLowerCase(); if(["arrowleft","arrowright","a","d"," "].includes(k)) e.preventDefault(); if(k==='arrowleft'||k==='a'){ Input.left=down; if(down)Input.pointerX=null; } if(k==='arrowright'||k==='d'){ Input.right=down; if(down)Input.pointerX=null; } if(down&&k===' '){ Game.pauseToggle(); } if(down&&k==='r'){ qs('#overlay').style.display='none'; Game.reset(); } if(down&&k==='enter'){ qs('#overlay').style.display='none'; Game.start(); } updateButtons(); }
+    window.addEventListener('keydown',e=>onKey(e,true)); window.addEventListener('keyup',e=>onKey(e,false));
+
+    function updatePointer(e){ const r=canvas.getBoundingClientRect(); const x=(e.touches?e.touches[0].clientX:e.clientX)-r.left; Input.pointerX=clamp(x,0,r.width);} function clearPointer(){ Input.pointerX=null; }
+    canvas.addEventListener('pointerdown',updatePointer); canvas.addEventListener('pointermove',updatePointer); canvas.addEventListener('pointerup',clearPointer); canvas.addEventListener('pointercancel',clearPointer);
+
+    BTN.start.onclick=()=>{ qs('#overlay').style.display='none'; Game.start(); };
+    BTN.pause.onclick=()=>Game.pauseToggle();
+    BTN.reset.onclick=()=>{ qs('#overlay').style.display='none'; Game.reset(); };
+    BTN.ovReset.onclick=()=>{ qs('#overlay').style.display='none'; Game.reset(); };
+
+    let last=0; function frame(t){ requestAnimationFrame(frame); if(!last) last=t; let dt=(t-last)/1000; last=t; dt=Math.min(dt,1/30); Game.w=canvas.clientWidth; Game.h=canvas.clientHeight; Game.tick(dt); Game.draw(ctx);} resize(); updateButtons(); requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
